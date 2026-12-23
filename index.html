@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>液压传动 Flash 动画播放器</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; background: #1e2126; color: #e8eaed; overflow: hidden; }
+  #app { display: flex; height: 100%; }
+  #sidebar { width: 320px; flex: 0 0 320px; display: flex; flex-direction: column; background: #15181c; border-right: 1px solid #2c3138; }
+  #sidebar h1 { font-size: 16px; margin: 0; padding: 14px 16px 8px; color: #fff; font-weight: 600; }
+  #sidebar .hint { font-size: 12px; color: #8b93a1; padding: 0 16px 8px; line-height: 1.5; }
+  #search { margin: 0 12px 8px; padding: 7px 10px; border-radius: 6px; border: 1px solid #333b45; background: #1e2228; color: #e8eaed; font-size: 13px; outline: none; }
+  #search:focus { border-color: #2f6feb; }
+  #filemode { display: none; margin: 0 12px 8px; padding: 10px; border: 1px dashed #3a424c; border-radius: 6px; background: #1b2026; font-size: 12px; color: #9aa4b2; line-height: 1.6; }
+  #filemode .fmtext { margin-bottom: 8px; }
+  #filemode button { width: 100%; margin-top: 6px; background: #2a3038; color: #dfe4ea; border: 1px solid #3a424c; border-radius: 5px; padding: 6px 10px; font-size: 12.5px; cursor: pointer; }
+  #filemode button:hover { background: #353c46; }
+  #list { list-style: none; margin: 0; padding: 0 8px 12px; overflow-y: auto; flex: 1; }
+  #list li.item { padding: 7px 12px; border-radius: 6px; cursor: pointer; font-size: 13.5px; color: #cfd5de; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #list li.item:hover { background: #262b32; color: #fff; }
+  #list li.item.active { background: #2f6feb; color: #fff; }
+  #list li.group { padding: 12px 10px 5px; font-size: 12px; color: #7f8a99; font-weight: 600; letter-spacing: .3px; border-top: 1px solid #242a31; margin-top: 4px; }
+  #list li.group:first-child { border-top: none; margin-top: 0; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #toolbar { min-height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: #1a1d22; border-bottom: 1px solid #2c3138; }
+  #titlebox { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; overflow: hidden; }
+  #title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #source { font-size: 12px; color: #8b93a1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #toolbar button { background: #2a3038; color: #dfe4ea; border: 1px solid #3a424c; border-radius: 5px; padding: 5px 12px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  #toolbar button:hover { background: #353c46; }
+  #stage { flex: 1; background: #0d0f12; position: relative; min-height: 0; }
+  #stage ruffle-player { display: block; width: 100%; height: 100%; }
+  #placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #6b7280; font-size: 15px; text-align: center; padding: 20px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <h1>液压传动 Flash 动画</h1>
+    <div class="hint">点击条目播放 · 可输入名称筛选</div>
+    <input id="search" type="text" placeholder="搜索动画名称…" autocomplete="off">
+    <div id="filemode">
+      <div class="fmtext" id="filemodeText">本地模式：请选择动画文件夹</div>
+      <button id="btnPickDir" title="推荐：选择 animations 文件夹">选择动画文件夹（animations）</button>
+      <button id="btnPickFiles" title="也可只选部分 SWF 文件">选择 SWF 文件…</button>
+      <input id="dirInput" type="file" webkitdirectory multiple hidden>
+      <input id="fileInput" type="file" accept=".swf" multiple hidden>
+    </div>
+    <ul id="list"></ul>
+  </aside>
+  <main id="main">
+    <div id="toolbar">
+      <div id="titlebox">
+        <div id="title">请选择动画</div>
+        <div id="source"></div>
+      </div>
+      <button id="btnReload" title="从头重新播放">重新播放</button>
+      <button id="btnFullscreen" title="全屏">全屏</button>
+    </div>
+    <div id="stage">
+      <div id="placeholder">← 点击左侧动画名称开始播放</div>
+    </div>
+  </main>
+</div>
+<script>
+window.RufflePlayer = window.RufflePlayer || {};
+
+/* file:// 模式下浏览器会拦截对本地 .wasm 的 fetch，这里改为用内嵌 base64 的 WASM 响应替代 */
+const WASM_NAMES = ["ruffle_web_bg.QDRSAAAZ.wasm", "ruffle_web-wasm_mvp_bg.UMWKJ7EM.wasm"];
+const _wasmCache = new Map();
+const _origFetch = window.fetch ? window.fetch.bind(window) : null;
+window.fetch = function (input, init) {
+  try {
+    const urlStr = typeof input === "string" ? input : (input instanceof URL ? input.href : (input && input.url) || "");
+    const clean = urlStr.split(/[?#]/)[0];
+    const name = WASM_NAMES.find(n => clean.endsWith(n));
+    if (name && window.__RUFFLE_WASM_B64 && window.__RUFFLE_WASM_B64[name]) {
+      let bytes = _wasmCache.get(name);
+      if (!bytes) {
+        const bin = atob(window.__RUFFLE_WASM_B64[name]);
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        _wasmCache.set(name, bytes);
+      }
+      return Promise.resolve(new Response(bytes, {
+        status: 200,
+        headers: { "Content-Type": "application/wasm", "Content-Length": String(bytes.length) }
+      }));
+    }
+  } catch (e) {}
+  return _origFetch ? _origFetch(input, init) : Promise.reject(new Error("fetch unavailable"));
+};
+
+function loadWasmData() {
+  if (window.__RUFFLE_WASM_B64) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "ruffle/wasm-data.js";
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error("ruffle/wasm-data.js 加载失败"));
+    document.head.appendChild(s);
+  });
+}
+
+let current = null;
+let isFileMode = false;
+let allFiles = [];
+const blobUrls = new Map();   // rel path -> blob: URL (file mode)
+
+function encodePath(rel) {
+  return rel.split("/").map(encodeURIComponent).join("/");
+}
+
+function groupLabel(relDir) {
+  if (!relDir) return "本地选择的文件";
+  return relDir.split("/").join(" · ");
+}
+
+function setTitleCount(n) {
+  document.querySelector("#sidebar h1").textContent = "液压传动 Flash 动画（" + n + "）";
+}
+
+function play(rel) {
+  const stage = document.getElementById("stage");
+  stage.innerHTML = "";
+  const ruffle = window.RufflePlayer.newest();
+  const player = ruffle.createPlayer();
+  player.style.width = "100%";
+  player.style.height = "100%";
+  stage.appendChild(player);
+
+  current = rel;
+  const base = rel.split("/").pop();
+  const dir = rel.split("/").slice(0, -1).join("/");
+  document.getElementById("title").textContent = base.replace(/\.swf$/i, "");
+  document.getElementById("source").textContent = isFileMode ? "本地文件" : groupLabel(dir);
+  document.querySelectorAll("#list li.item").forEach(li => li.classList.toggle("active", li.dataset.name === rel));
+  if (!isFileMode) {
+    try { history.replaceState(null, "", "#" + encodeURIComponent(rel)); } catch (e) {}
+  }
+
+  const url = (isFileMode && blobUrls.has(rel)) ? blobUrls.get(rel) : "animations/" + encodePath(rel);
+  player.ruffle().load({
+    url: url,
+    autoplay: "on",
+    splashScreen: false,
+    letterbox: "on",
+    scale: "showAll",
+    quality: "high",
+    unmuteOverlay: "hidden",
+    allowFullscreen: true
+  });
+}
+
+function renderList(filter) {
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  const q = (filter || "").trim().toLowerCase();
+  let lastDir = null;
+  const files = allFiles.filter(rel => !q || rel.toLowerCase().includes(q));
+  if (!files.length) {
+    const empty = document.createElement("li");
+    empty.className = "group";
+    empty.textContent = allFiles.length ? "没有匹配的动画" : "请先选择动画文件夹或 SWF 文件";
+    list.appendChild(empty);
+    return;
+  }
+  for (const rel of files) {
+    const dir = rel.split("/").slice(0, -1).join("/");
+    if (dir !== lastDir) {
+      const g = document.createElement("li");
+      g.className = "group";
+      g.textContent = groupLabel(dir);
+      g.title = dir;
+      list.appendChild(g);
+      lastDir = dir;
+    }
+    const base = rel.split("/").pop().replace(/\.swf$/i, "");
+    const li = document.createElement("li");
+    li.className = "item";
+    li.textContent = base;
+    li.title = rel;
+    li.dataset.name = rel;
+    if (rel === current) li.classList.add("active");
+    li.addEventListener("click", () => play(rel));
+    list.appendChild(li);
+  }
+}
+
+/* ---------- file:// mode ---------- */
+function enableFileMode(message) {
+  isFileMode = true;
+  document.getElementById("filemode").style.display = "block";
+  document.getElementById("filemodeText").textContent = message;
+  allFiles = [];
+  current = null;
+  setTitleCount(0);
+  renderList("");
+}
+
+function normalizeRel(path) {
+  let p = (path || "").replace(/\\/g, "/");
+  // 选中的是 animations 文件夹或站点根目录时，去掉前缀，保留 "<来源>/<文件>.swf"
+  const i = p.toLowerCase().indexOf("animations/");
+  if (i >= 0) p = p.slice(i + "animations/".length);
+  return p;
+}
+
+function loadLocalFiles(fileList, flat) {
+  for (const u of blobUrls.values()) { try { URL.revokeObjectURL(u); } catch (e) {} }
+  blobUrls.clear();
+  const rels = [];
+  for (const f of fileList) {
+    if (!f.name.toLowerCase().endsWith(".swf")) continue;
+    const rel = flat ? f.name : normalizeRel(f.webkitRelativePath || f.name);
+    if (blobUrls.has(rel)) continue;
+    blobUrls.set(rel, URL.createObjectURL(f));
+    rels.push(rel);
+  }
+  rels.sort((a, b) => {
+    const da = a.split("/").slice(0, -1).join("/").toLowerCase();
+    const db = b.split("/").slice(0, -1).join("/").toLowerCase();
+    return da < db ? -1 : da > db ? 1 : (a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0);
+  });
+  allFiles = rels;
+  current = null;
+  setTitleCount(rels.length);
+  document.getElementById("title").textContent = rels.length ? "请选择动画" : "请选择动画";
+  document.getElementById("source").textContent = "";
+  document.getElementById("stage").innerHTML = '<div id="placeholder">← 点击左侧动画名称开始播放</div>';
+  renderList(document.getElementById("search").value);
+  if (!rels.length) {
+    const li = document.createElement("li");
+    li.className = "group";
+    li.textContent = "所选内容里没有 .swf 文件";
+    document.getElementById("list").appendChild(li);
+  }
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  document.getElementById("search").addEventListener("input", e => renderList(e.target.value));
+  document.getElementById("btnReload").addEventListener("click", () => { if (current) play(current); });
+  document.getElementById("btnFullscreen").addEventListener("click", () => {
+    const el = document.getElementById("stage");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (el.requestFullscreen) el.requestFullscreen();
+  });
+
+  // file:// 模式：浏览器禁止 fetch 本地文件，改为手动选择文件夹/文件
+  const dirInput = document.getElementById("dirInput");
+  const fileInput = document.getElementById("fileInput");
+  document.getElementById("btnPickDir").addEventListener("click", () => dirInput.click());
+  document.getElementById("btnPickFiles").addEventListener("click", () => fileInput.click());
+  dirInput.addEventListener("change", e => loadLocalFiles(e.target.files, false));
+  fileInput.addEventListener("change", e => loadLocalFiles(e.target.files, true));
+
+  if (location.protocol === "file:") {
+    enableFileMode("当前以本地文件方式（file://）打开，正在加载内置播放引擎…");
+    try {
+      await loadWasmData();
+      document.getElementById("filemodeText").textContent = "本地模式：浏览器无法自动读取动画列表。请选择 animations 文件夹（保留来源分组），或直接选择部分 SWF 文件。";
+    } catch (e) {
+      document.getElementById("filemodeText").textContent = "本地模式初始化失败：" + e.message;
+    }
+    return;
+  }
+
+  let files = null;
+  try {
+    const res = await fetch("list.json");
+    if (!res.ok) throw new Error("bad status");
+    files = await res.json();
+  } catch (e) {
+    files = null;
+  }
+  if (!files) {
+    enableFileMode("未读取到 list.json：请选择 animations 文件夹或 SWF 文件。");
+    return;
+  }
+
+  allFiles = files;
+  setTitleCount(files.length);
+  renderList("");
+
+  const fromHash = () => {
+    try {
+      const h = decodeURIComponent(location.hash.slice(1));
+      if (h && allFiles.includes(h) && h !== current) play(h);
+    } catch (e) {}
+  };
+  window.addEventListener("hashchange", fromHash);
+  fromHash();
+});
+</script>
+<script src="ruffle/ruffle.js"></script>
+</body>
+</html>
