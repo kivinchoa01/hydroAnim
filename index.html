@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>液压传动 Flash 动画播放器</title>
 <style>
   * { box-sizing: border-box; }
@@ -32,9 +33,26 @@
   #stage { flex: 1; background: #0d0f12; position: relative; min-height: 0; }
   #stage ruffle-player { display: block; width: 100%; height: 100%; }
   #placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #6b7280; font-size: 15px; text-align: center; padding: 20px; }
+  #btnMenu { display: none; }
+  #backdrop { display: none; }
+  @media (max-width: 768px) {
+    #sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: 86vw; max-width: 320px; z-index: 30; transform: translateX(-105%); transition: transform .2s ease; box-shadow: 2px 0 16px rgba(0,0,0,.5); }
+    body.nav-open #sidebar { transform: translateX(0); }
+    #backdrop { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 25; opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+    body.nav-open #backdrop { opacity: 1; pointer-events: auto; }
+    #main { width: 100%; }
+    #toolbar { gap: 8px; padding: 0 10px; }
+    #btnMenu { display: inline-block; }
+    #source { display: none; }
+    #toolbar button { padding: 5px 9px; font-size: 12.5px; }
+    #title { font-size: 14px; }
+    #list li.item { padding: 10px 12px; font-size: 14px; }
+    #list li.group { padding-top: 14px; }
+  }
 </style>
 </head>
 <body>
+<div id="backdrop"></div>
 <div id="app">
   <aside id="sidebar">
     <h1>液压传动 Flash 动画</h1>
@@ -51,6 +69,7 @@
   </aside>
   <main id="main">
     <div id="toolbar">
+      <button id="btnMenu" title="显示动画列表">☰ 列表</button>
       <div id="titlebox">
         <div id="title">请选择动画</div>
         <div id="source"></div>
@@ -121,6 +140,10 @@ function setTitleCount(n) {
   document.querySelector("#sidebar h1").textContent = "液压传动 Flash 动画（" + n + "）";
 }
 
+function closeNav() {
+  document.body.classList.remove("nav-open");
+}
+
 function play(rel) {
   const stage = document.getElementById("stage");
   stage.innerHTML = "";
@@ -136,6 +159,7 @@ function play(rel) {
   document.getElementById("title").textContent = base.replace(/\.swf$/i, "");
   document.getElementById("source").textContent = isFileMode ? "本地文件" : groupLabel(dir);
   document.querySelectorAll("#list li.item").forEach(li => li.classList.toggle("active", li.dataset.name === rel));
+  closeNav();
   if (!isFileMode) {
     try { history.replaceState(null, "", "#" + encodeURIComponent(rel)); } catch (e) {}
   }
@@ -239,6 +263,9 @@ function loadLocalFiles(fileList, flat) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  document.getElementById("btnMenu").addEventListener("click", () => document.body.classList.toggle("nav-open"));
+  document.getElementById("backdrop").addEventListener("click", closeNav);
+  window.addEventListener("keydown", e => { if (e.key === "Escape") closeNav(); });
   document.getElementById("search").addEventListener("input", e => renderList(e.target.value));
   document.getElementById("btnReload").addEventListener("click", () => { if (current) play(current); });
   document.getElementById("btnFullscreen").addEventListener("click", () => {
