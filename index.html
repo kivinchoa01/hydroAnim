@@ -49,6 +49,7 @@
     #list li.item { padding: 10px 12px; font-size: 14px; }
     #list li.group { padding-top: 14px; }
   }
+  #loadingOverlay { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; background: rgba(13,15,18,.94); color: #cfd5de; font-size: 14px; line-height: 1.7; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -85,29 +86,74 @@
 <script>
 window.RufflePlayer = window.RufflePlayer || {};
 
-/* file:// 模式下浏览器会拦截对本地 .wasm 的 fetch，这里改为用内嵌 base64 的 WASM 响应替代 */
+/* file:// 模式下浏览器会拦截对本地 .wasm 的 fetch，这里改为用内嵌 base64 的 WASM 响应替代；
+   http(s) 模式下优先从 jsDelivr CDN 加载 WASM（国内访问 GitHub Pages 很慢），失败则回退本站。 */
 const WASM_NAMES = ["ruffle_web_bg.QDRSAAAZ.wasm", "ruffle_web-wasm_mvp_bg.UMWKJ7EM.wasm"];
+const WASM_CDN_BASE = "https://cdn.jsdelivr.net/gh/kivinchoa01/hydroAnim@main/ruffle/";
 const _wasmCache = new Map();
+const _wasmBufPromises = new Map();
 const _origFetch = window.fetch ? window.fetch.bind(window) : null;
-window.fetch = function (input, init) {
+
+function wasmNameOf(input) {
   try {
     const urlStr = typeof input === "string" ? input : (input instanceof URL ? input.href : (input && input.url) || "");
     const clean = urlStr.split(/[?#]/)[0];
-    const name = WASM_NAMES.find(n => clean.endsWith(n));
-    if (name && window.__RUFFLE_WASM_B64 && window.__RUFFLE_WASM_B64[name]) {
-      let bytes = _wasmCache.get(name);
-      if (!bytes) {
-        const bin = atob(window.__RUFFLE_WASM_B64[name]);
-        bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        _wasmCache.set(name, bytes);
-      }
-      return Promise.resolve(new Response(bytes, {
+    return { name: WASM_NAMES.find(n => clean.endsWith(n)) || null, urlStr: urlStr };
+  } catch (e) { return { name: null, urlStr: "" }; }
+}
+
+function fetchWithTimeout(url, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return _origFetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
+async function loadWasmBuffer(name, originalUrl) {
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    try {
+      const r = await fetchWithTimeout(WASM_CDN_BASE + encodeURIComponent(name), 20000);
+      if (r.ok) return await r.arrayBuffer();
+    } catch (e) {}
+  }
+  const r2 = await _origFetch(originalUrl);
+  if (!r2.ok) throw new Error("WASM HTTP " + r2.status);
+  return await r2.arrayBuffer();
+}
+
+function getWasmBuffer(name, originalUrl) {
+  if (!_wasmBufPromises.has(name)) {
+    const p = loadWasmBuffer(name, originalUrl).catch(err => { _wasmBufPromises.delete(name); throw err; });
+    _wasmBufPromises.set(name, p);
+  }
+  return _wasmBufPromises.get(name);
+}
+
+window.fetch = function (input, init) {
+  const info = wasmNameOf(input);
+  const name = info.name;
+  if (name) {
+    if (window.__RUFFLE_WASM_B64 && window.__RUFFLE_WASM_B64[name]) {
+      try {
+        let bytes = _wasmCache.get(name);
+        if (!bytes) {
+          const bin = atob(window.__RUFFLE_WASM_B64[name]);
+          bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          _wasmCache.set(name, bytes);
+        }
+        return Promise.resolve(new Response(bytes, {
+          status: 200,
+          headers: { "Content-Type": "application/wasm", "Content-Length": String(bytes.length) }
+        }));
+      } catch (e) {}
+    }
+    if (location.protocol === "http:" || location.protocol === "https:") {
+      return getWasmBuffer(name, info.urlStr).then(buf => new Response(buf, {
         status: 200,
-        headers: { "Content-Type": "application/wasm", "Content-Length": String(bytes.length) }
+        headers: { "Content-Type": "application/wasm", "Content-Length": String(buf.byteLength) }
       }));
     }
-  } catch (e) {}
+  }
   return _origFetch ? _origFetch(input, init) : Promise.reject(new Error("fetch unavailable"));
 };
 
@@ -152,6 +198,10 @@ function play(rel) {
   player.style.width = "100%";
   player.style.height = "100%";
   stage.appendChild(player);
+  const overlay = document.createElement("div");
+  overlay.id = "loadingOverlay";
+  overlay.textContent = "正在加载动画…首次打开需要下载约 5 MB 播放引擎，网络较慢时请耐心等待";
+  stage.appendChild(overlay);
 
   current = rel;
   const base = rel.split("/").pop();
@@ -165,16 +215,28 @@ function play(rel) {
   }
 
   const url = (isFileMode && blobUrls.has(rel)) ? blobUrls.get(rel) : "animations/" + encodePath(rel);
-  player.ruffle().load({
-    url: url,
-    autoplay: "on",
-    splashScreen: false,
-    letterbox: "on",
-    scale: "showAll",
-    quality: "high",
-    unmuteOverlay: "hidden",
-    allowFullscreen: true
-  });
+  let loading;
+  try {
+    loading = player.ruffle().load({
+      url: url,
+      autoplay: "on",
+      splashScreen: false,
+      letterbox: "on",
+      scale: "showAll",
+      quality: "high",
+      unmuteOverlay: "hidden",
+      allowFullscreen: true
+    });
+  } catch (err) { loading = Promise.reject(err); }
+  const hideOverlay = () => { const o = document.getElementById("loadingOverlay"); if (o) o.remove(); };
+  if (loading && typeof loading.then === "function") {
+    loading.then(hideOverlay).catch(err => {
+      const o = document.getElementById("loadingOverlay");
+      if (o) o.textContent = "加载失败：" + (err && err.message ? err.message : err) + "。请检查网络后点“重新播放”或刷新页面。";
+    });
+  } else {
+    setTimeout(hideOverlay, 6000);
+  }
 }
 
 function renderList(filter) {
@@ -309,6 +371,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   allFiles = files;
   setTitleCount(files.length);
   renderList("");
+  // 提前在后台下载播放引擎，缩短首次点击后的等待时间
+  try {
+    const preUrl = new URL("ruffle/" + WASM_NAMES[0], location.href).href;
+    getWasmBuffer(WASM_NAMES[0], preUrl).catch(() => {});
+  } catch (e) {}
 
   const fromHash = () => {
     try {
